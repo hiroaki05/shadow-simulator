@@ -1,0 +1,645 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>影シミュレーター</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;500;700&display=swap" rel="stylesheet">
+<link href="https://cdn.jsdelivr.net/npm/cesium@1.147.0/Build/Cesium/Widgets/widgets.css" rel="stylesheet">
+<style>
+:root{--bg:#f4f4f2;--ink:#17181a;--mute:#6a6d72;--line:#d9dad6;--acc:#ff4f00;--sh:#2f3a6b;--ok:#1f8a4c}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;height:100%;overflow:hidden;background:var(--bg);color:var(--ink);font:14px/1.5 "Noto Sans JP",system-ui,sans-serif}
+#app{display:grid;grid-template-columns:360px 1fr;height:100%}
+#panel{overflow-y:auto;border-right:1px solid var(--line);background:#fff}
+#map{position:relative}
+#cz{position:absolute;inset:0}
+header{padding:16px 18px 8px}
+h1{font-size:20px;margin:0;line-height:1.2}
+header p{margin:4px 0 0;color:var(--mute);font-size:12.5px}
+section{padding:12px 18px;border-top:1px solid var(--line)}
+h2{font-size:13px;margin:0 0 8px;color:var(--mute);font-weight:500}
+label{display:block;font-size:12.5px;color:var(--mute);margin:6px 0 2px}
+input,select,button{font:inherit;font-size:15px}
+input[type=text],input[type=number],input[type=date],input[type=password],select{width:100%;padding:7px 9px;border:1px solid var(--line);border-radius:6px;background:#fff;color:var(--ink)}
+input:focus-visible,select:focus-visible,button:focus-visible{outline:2px solid var(--acc);outline-offset:1px}
+button{padding:8px 12px;border:1px solid var(--ink);background:var(--ink);color:#fff;border-radius:6px;cursor:pointer;min-height:38px}
+button.g{background:#fff;color:var(--ink);border-color:var(--line)}
+button:disabled{opacity:.45;cursor:default}
+.row{display:flex;gap:6px;align-items:end}.row>*{flex:1}.row>button{flex:none}
+.big{display:flex;align-items:baseline;gap:14px;margin:4px 0}
+.big b{font-size:34px;font-weight:700;line-height:1;font-variant-numeric:tabular-nums}
+.big span{color:var(--mute);font-size:12px}
+#time{width:100%;accent-color:var(--acc)}
+.tv{font-size:26px;font-weight:700;font-variant-numeric:tabular-nums}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+td{padding:3px 0;border-bottom:1px solid #eee}td:last-child{text-align:right;white-space:nowrap}
+.note{font-size:12px;color:var(--mute);margin:6px 0 0}
+.msg{font-size:12.5px;margin-top:6px;min-height:1em}
+.err{color:#b3261e}
+#dial{width:120px;height:120px;flex:none}
+.sunrow{display:flex;gap:12px;align-items:center}
+#bar{position:relative;height:22px;border-radius:4px;background:#e8e8e4;overflow:hidden;margin-top:6px}
+#bar i{position:absolute;top:0;bottom:0;background:#ffb27a}
+#bar u{position:absolute;top:-2px;bottom:-2px;width:2px;background:var(--ink)}
+.ticks{display:flex;justify-content:space-between;font-size:11px;color:var(--mute)}
+details summary{cursor:pointer;font-size:13px;color:var(--mute)}
+.chip{display:inline-block;padding:1px 7px;border-radius:9px;font-size:12px;color:#fff}
+#hud{position:absolute;left:12px;top:12px;background:rgba(255,255,255,.92);padding:8px 12px;border-radius:8px;font-size:13px;pointer-events:none;max-width:60%}
+#hud b{font-variant-numeric:tabular-nums}
+#load{position:absolute;inset:0;display:grid;place-items:center;color:var(--mute)}
+@media(max-width:760px){#hud{max-width:calc(100% - 24px)}#app{grid-template-columns:1fr;grid-template-rows:52vh 1fr}#map{order:-1}#panel{border-right:0;border-top:1px solid var(--line)}}
+.cesium-viewer-bottom{font-size:10px}
+</style>
+</head>
+<body>
+<div id="app">
+<aside id="panel">
+<header><h1>影シミュレーター</h1><p>日時と場所を決めると、太陽の位置から建物の影を3Dで再現します。地図をクリックすると、その地点の日なた・日かげと一日の日照を調べます。</p></header>
+
+<section>
+<h2>場所</h2>
+<div class="row"><input type="text" id="q" placeholder="住所・地名、または 35.681,139.767"><button id="go">移動</button></div>
+<div class="msg" id="qmsg"></div>
+</section>
+
+<section>
+<h2>日時</h2>
+<div class="row"><div><label for="date">日付</label><input type="date" id="date"></div>
+<div style="flex:.7"><label for="tz">時差（UTC＋）</label><input type="number" id="tz" value="9" step="0.5"></div></div>
+<label for="time">時刻</label>
+<div class="row" style="align-items:center"><div class="tv" id="tv">12:00</div><button class="g" id="play">▶ 再生</button><button class="g" id="now">今</button></div>
+<input type="range" id="time" min="0" max="1435" step="5" value="720">
+<div class="ticks"><span>0時</span><span>6</span><span>12</span><span>18</span><span>24時</span></div>
+</section>
+
+<section>
+<h2>太陽</h2>
+<div class="sunrow">
+<svg id="dial" viewBox="-60 -60 120 120" aria-label="太陽と影の方位"></svg>
+<div>
+<div class="big"><b id="alt">--</b><span>高度</span></div>
+<div class="big"><b id="az" style="font-size:22px">--</b><span>方位（北から時計回り）</span></div>
+</div></div>
+<table id="sunt"></table>
+</section>
+
+<section>
+<h2>影の長さ（平らな地面の場合）</h2>
+<div class="row"><div><label for="h">建物の高さ（m）</label><input type="number" id="h" value="30" min="0" step="1"></div><div><label>影の長さ</label><div class="tv" id="L">--</div></div></div>
+<table id="lt"></table>
+<p class="note">建物をクリックすると、PLATEAUの計測高さが分かる場合は自動で入ります。</p>
+</section>
+
+<section>
+<h2>クリック地点の日照</h2>
+<div id="pt" class="note">地図上の地面（撮影したい場所）をクリックしてください。</div>
+<div class="row"><div><label for="eye">判定する高さ（地面から m）</label><input type="number" id="eye" value="1.5" step="0.5" min="0"></div><button class="g" id="sunmap" disabled title="DSMを読み込むと使えます">周辺の日照時間マップ</button></div>
+<div id="leg" class="note" hidden></div>
+<div id="bar" hidden></div><div class="ticks" id="bart" hidden><span>0時</span><span>6</span><span>12</span><span>18</span><span>24時</span></div>
+<div class="msg" id="ptmsg"></div>
+</section>
+
+<section>
+<h2>樹木込みの影（DSM）</h2>
+<p class="note" style="margin-top:0">東京都の点群から作ったDSM（GeoTIFF）を読み込むと、建物に加えて樹木や高架も影を落とします。DSMは付属の <b>make_dsm.py</b> で作れます。</p>
+<p class="note">DSMの出典：東京都デジタルツイン実現プロジェクト 区部点群データ（東京都）を加工して作成。</p>
+<div id="areabox" hidden><label for="area">公開済みの撮影エリア</label><div class="row"><select id="area"></select><button id="areaload">読む</button></div></div>
+<label for="dsmf">DSMファイル（GeoTIFF、複数可）</label>
+<input type="file" id="dsmf" accept=".tif,.tiff" multiple style="width:100%">
+<div class="row"><div><label for="geoid">ジオイド高（m）</label><input type="number" id="geoid" step="0.1" value="36.7"></div>
+<div><label for="zone">平面直角座標系</label><select id="zone"></select></div></div>
+<div class="msg" id="dmsg"></div>
+<div class="row" style="margin-top:6px"><button class="g" id="dsmoff" disabled>DSMを外す</button></div>
+</section>
+
+<section>
+<h2>建物データ</h2>
+<label for="src">データの種類</label>
+<select id="src">
+<option value="j3d">Japan 3D Buildings（PLATEAU全国版・Cesium ionトークン要）</option>
+<option value="plateau">PLATEAU を直接（無料・キー不要）</option>
+<option value="google">Google フォトリアル3Dタイル（APIキー要）</option>
+<option value="osm">OSM Buildings（Cesium ionトークン要）</option>
+<option value="none">なし（簡易ボックスだけ）</option>
+</select>
+<div id="src-plateau">
+<div class="row"><button id="pfind">この場所のデータを探す</button></div>
+<label for="plist">データセット</label>
+<select id="plist"><option value="">（未検索）</option></select>
+<details style="margin-top:6px"><summary>tileset.json のURLを直接入れる</summary><input type="text" id="purl" placeholder="https://…/tileset.json"></details>
+<label for="off">地面の高さ補正（m）</label>
+<div class="row"><input type="number" id="off" step="0.5"><button class="g" id="offauto">自動</button></div>
+<p class="note">PLATEAUの高さは楕円体高のため、地形なしの地球に置くと浮いて影がずれます。標高＋ジオイド高だけ下げて地面に合わせます。Cesium ionトークンがあれば実地形を使い、補正は不要です。</p>
+</div>
+<div id="src-j3d"><label for="tid">地形のアセットID（空欄なら Cesium World Terrain）</label><input type="text" id="tid" inputmode="numeric" placeholder="例：Japan Regional Terrain のID"><p class="note">Japan 3D Buildings は日本の地形データに高さを合わせてあります。Cesium ion の Asset Depot で Japan Regional Terrain を My Assets に追加し、そのIDを入れると最も正確です。</p></div>
+<div id="src-google" hidden><label for="gkey">Google Maps APIキー（Map Tiles API を有効化）</label><input type="password" id="gkey" autocomplete="off"></div>
+<label for="ion">Cesium ion トークン（Japan 3D Buildings・地形・OSM建物）</label><input type="password" id="ion" autocomplete="off">
+<div class="row" style="margin-top:8px"><button id="load3d">読み込む</button></div>
+<div class="msg" id="smsg"></div>
+<p class="note">キーとトークンはこのブラウザ内（localStorage）にだけ保存され、地図データの取得以外には送られません。</p>
+</section>
+
+<section>
+<h2>簡易ボックスを置く</h2>
+<div class="row"><div><label for="bh">高さ（m）</label><input type="number" id="bh" value="20"></div><div><label for="bw">幅（m）</label><input type="number" id="bw" value="20"></div></div>
+<div class="row" style="margin-top:6px"><button class="g" id="boxmode">クリックで配置</button><button class="g" id="boxclr">全部消す</button></div>
+<p class="note">データのない場所や、計画中の建物を仮に置いて影を確かめるのに使います。</p>
+</section>
+
+<section>
+<details><summary>計算方法と注意</summary>
+<p class="note">影は CesiumJS のシャドウマップで描画し、太陽位置は天文計算（大気差なしの幾何学的位置）です。日の出・日の入は高度−0.833°、ゴールデンアワーは−4°〜6°、ブルーアワーは−6°〜−4°で判定しています。クリック地点の日照は、DSMの範囲内ではDSMの上を太陽方向へ0.5m刻みでたどり、遮るものがあるかを計算します（画面の表示状態に左右されません）。DSMの範囲外では、画面に表示されている建物・地形に光線が当たるかで判定するので、上空から広めに見た状態で使ってください。DSMは測量時点のもので、その後の建物や季節による落葉は反映されません。DSMの範囲の端では、範囲外の建物の影が入りません。</p>
+</details>
+</section>
+</aside>
+<main id="map"><div id="load">地図を読み込み中…</div><div id="cz"></div><div id="hud"></div></main>
+</div>
+
+<script>window.CESIUM_BASE_URL="https://cdn.jsdelivr.net/npm/cesium@1.147.0/Build/Cesium/";</script>
+<script src="https://cdn.jsdelivr.net/npm/cesium@1.147.0/Build/Cesium/Cesium.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/geotiff@3.0.5/dist-browser/geotiff.js"></script>
+<script>
+{
+const C=window.Cesium, $=id=>document.getElementById(id), rad=Math.PI/180;
+const store={get(k,d){try{const v=localStorage.getItem("shadowsim."+k);return v==null?d:v}catch(e){return d}},set(k,v){try{localStorage.setItem("shadowsim."+k,v)}catch(e){}}};
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const pad=n=>String(n).padStart(2,"0"), fmt=m=>m==null?"—":pad(Math.floor(m/60))+":"+pad(Math.floor(m%60));
+
+/* ---------- 太陽位置（SunCalcと同じ天文式） ---------- */
+function sunPos(date,lat,lon){
+  const d=date.valueOf()/864e5-0.5+2440588-2451545, e=rad*23.4397;
+  const M=rad*(357.5291+0.98560028*d);
+  const Cc=rad*(1.9148*Math.sin(M)+0.02*Math.sin(2*M)+0.0003*Math.sin(3*M));
+  const L=M+Cc+rad*102.9372+Math.PI;
+  const dec=Math.asin(Math.sin(e)*Math.sin(L)), ra=Math.atan2(Math.sin(L)*Math.cos(e),Math.cos(L));
+  const H=rad*(280.16+360.9856235*d)+lon*rad-ra, phi=lat*rad;
+  const alt=Math.asin(Math.sin(phi)*Math.sin(dec)+Math.cos(phi)*Math.cos(dec)*Math.cos(H));
+  const az=Math.atan2(Math.sin(H),Math.cos(H)*Math.sin(phi)-Math.tan(dec)*Math.cos(phi))+Math.PI;
+  return {alt:alt/rad, az:((az/rad)%360+360)%360};
+}
+
+/* ---------- 状態 ---------- */
+const S={lat:+store.get("lat",35.6812),lon:+store.get("lon",139.7671),tileset:null,offset:null,click:null,boxMode:false,playing:null};
+const tz=()=>+$("tz").value||0;
+function curDate(minOfDay){
+  const [y,mo,da]=$("date").value.split("-").map(Number);
+  const m=minOfDay==null?+$("time").value:minOfDay;
+  return new Date(Date.UTC(y,mo-1,da,0,0,0)+(m-tz()*60)*6e4);
+}
+{const t=new Date(Date.now()+tz()*36e5);$("date").value=t.getUTCFullYear()+"-"+pad(t.getUTCMonth()+1)+"-"+pad(t.getUTCDate());}
+
+/* ---------- Viewer ---------- */
+const ionTok=store.get("ion","");$("ion").value=ionTok;$("gkey").value=store.get("gkey","");
+if(ionTok) C.Ion.defaultAccessToken=ionTok;
+const gsi=new C.UrlTemplateImageryProvider({url:"https://cyberjapandata.gsi.go.jp/xyz/seamlessphoto/{z}/{x}/{y}.jpg",maximumLevel:18,credit:new C.Credit('<a href="https://maps.gsi.go.jp/development/ichiran.html">地理院タイル</a>')});
+const viewer=new C.Viewer("cz",{baseLayer:new C.ImageryLayer(gsi),baseLayerPicker:false,geocoder:false,timeline:false,animation:false,homeButton:false,sceneModePicker:false,navigationHelpButton:false,fullscreenButton:false,infoBox:false,selectionIndicator:false,shadows:true,terrainShadows:C.ShadowMode.RECEIVE_ONLY,
+  terrainProvider:new C.EllipsoidTerrainProvider()});
+$("load").remove();
+const sc=viewer.scene;
+sc.globe.enableLighting=true; sc.globe.depthTestAgainstTerrain=true;
+viewer.shadowMap.softShadows=true; viewer.shadowMap.size=4096; viewer.shadowMap.maximumDistance=3000; viewer.shadowMap.darkness=0.35;
+viewer.clock.shouldAnimate=false;
+sc.requestRenderMode=true; sc.maximumRenderTimeChange=Infinity; // スマホの電池と処理を節約
+async function baseTerrain(){
+  const tid=parseInt($("tid").value,10);
+  const t=tid?await C.CesiumTerrainProvider.fromIonAssetId(tid):await C.createWorldTerrainAsync();
+  S.baseTerrain=t;if(!D)viewer.terrainProvider=t;return t;
+}
+
+function flyTo(lat,lon){
+  S.lat=lat;S.lon=lon;store.set("lat",lat);store.set("lon",lon);
+  viewer.camera.flyTo({destination:C.Cartesian3.fromDegrees(lon,lat-0.0075,900),orientation:{heading:0,pitch:-35*rad}});
+  updateSun();
+}
+viewer.camera.setView({destination:C.Cartesian3.fromDegrees(S.lon,S.lat-0.0075,900),orientation:{heading:0,pitch:-35*rad}});
+
+/* ---------- 太陽の表示 ---------- */
+function dial(sp){
+  const r=50,p=a=>[Math.sin(a*rad),-Math.cos(a*rad)];
+  const [sx,sy]=p(sp.az), up=sp.alt>0, k=Math.max(0,Math.min(1,(90-sp.alt)/90))*r;
+  const L=up?Math.min(r,10/Math.tan(Math.max(sp.alt,1)*rad)*3):0;
+  $("dial").innerHTML=`<circle r="${r}" fill="#f4f4f2" stroke="#d9dad6"/><circle r="${r/3}" fill="none" stroke="#e5e5e1"/><circle r="${r*2/3}" fill="none" stroke="#e5e5e1"/>`+
+  ["北","東","南","西"].map((t,i)=>{const [x,y]=p(i*90);return `<text x="${x*(r+7)}" y="${y*(r+7)+3.5}" font-size="9" text-anchor="middle" fill="#6a6d72">${t}</text>`}).join("")+
+  (up?`<line x1="0" y1="0" x2="${-sx*L}" y2="${-sy*L}" stroke="#2f3a6b" stroke-width="5" stroke-linecap="round" opacity=".75"/>`:"")+
+  `<rect x="-4" y="-4" width="8" height="8" fill="#17181a"/>`+
+  `<circle cx="${sx*k}" cy="${sy*k}" r="6" fill="${up?"#ff4f00":"#9aa0a6"}"/>`;
+}
+function dayEvents(lat,lon){
+  const out={};let prev=null,max=-99;
+  for(let m=0;m<=1440;m+=1){
+    const a=sunPos(curDate(m),lat,lon).alt;
+    if(a>max){max=a;out.noon=m;out.max=a}
+    if(prev!=null){
+      const cross=th=>(prev<th&&a>=th)?"up":(prev>=th&&a<th)?"down":null;
+      for(const [th,k] of [[-0.833,"rise"],[-6,"civ"],[-4,"blu"],[6,"gold"]]){const c=cross(th);if(c&&out[k+c]==null)out[k+c]=m;}
+    }
+    prev=a;
+  }
+  return out;
+}
+function updateSun(){
+  const t=curDate(), sp=sunPos(t,S.lat,S.lon), m=+$("time").value;
+  $("tv").textContent=fmt(m);
+  viewer.clock.currentTime=C.JulianDate.fromDate(t);
+  $("alt").textContent=sp.alt.toFixed(1)+"°";
+  $("az").textContent=sp.az.toFixed(1)+"°";
+  dial(sp);
+  const ev=dayEvents(S.lat,S.lon);
+  const rows=[["日の出",fmt(ev.riseup)],["南中（高度 "+(ev.max??0).toFixed(1)+"°）",fmt(ev.noon)],["日の入",fmt(ev.risedown)],
+    ["朝のブルーアワー",fmt(ev.civup)+"–"+fmt(ev.bluup)],["朝のゴールデンアワー",fmt(ev.bluup)+"–"+fmt(ev.goldup)],
+    ["夕方のゴールデンアワー",fmt(ev.golddown)+"–"+fmt(ev.bludown)],["夕方のブルーアワー",fmt(ev.bludown)+"–"+fmt(ev.civdown)]];
+  $("sunt").innerHTML=rows.map(r=>`<tr><td>${r[0]}</td><td>${r[1]}</td></tr>`).join("");
+  const h=+$("h").value||0, len=x=>sp.alt<=0?"影のみ（日没）":sp.alt<0.5?"非常に長い":(x/Math.tan(sp.alt*rad)).toFixed(1)+" m";
+  $("L").textContent=len(h);
+  $("lt").innerHTML=[10,20,50,100].map(x=>`<tr><td>高さ ${x} m</td><td>${len(x)}</td></tr>`).join("")+
+    `<tr><td>影の向き</td><td>${sp.alt>0?((sp.az+180)%360).toFixed(0)+"°（"+dirName((sp.az+180)%360)+"）":"—"}</td></tr>`;
+  if(S.click) testNow();
+  $("hud").innerHTML=`<b>${esc($("date").value)} ${fmt(m)}</b>　高度 <b>${sp.alt.toFixed(1)}°</b>　方位 <b>${sp.az.toFixed(0)}°</b>`+(S.click?`　地点：${S.click.lit==null?"—":S.click.lit?'<span class="chip" style="background:#d86a1f">日なた</span>':'<span class="chip" style="background:#2f3a6b">日かげ</span>'}`:"");
+  drawShadowLine(sp);
+  sc.requestRender();
+}
+const dirName=a=>["北","北北東","北東","東北東","東","東南東","南東","南南東","南","南南西","南西","西南西","西","西北西","北西","北北西"][Math.round(a/22.5)%16];
+
+/* ---------- 日照判定（光線） ---------- */
+const marker=viewer.entities.add({position:C.Cartesian3.fromDegrees(0,0),show:false,point:{pixelSize:12,color:C.Color.fromCssColorString("#ff4f00"),outlineColor:C.Color.WHITE,outlineWidth:2,disableDepthTestDistance:Number.POSITIVE_INFINITY}});
+const shLine=viewer.entities.add({show:false,polyline:{positions:[],width:4,material:C.Color.fromCssColorString("#2f3a6b").withAlpha(.9),clampToGround:true}});
+function sunDirAt(pos,date){
+  const c=C.Cartographic.fromCartesian(pos), sp=sunPos(date,c.latitude/rad,c.longitude/rad);
+  const a=sp.alt*rad,z=sp.az*rad, enu=new C.Cartesian3(Math.cos(a)*Math.sin(z),Math.cos(a)*Math.cos(z),Math.sin(a));
+  const M=C.Transforms.eastNorthUpToFixedFrame(pos);
+  return {dir:C.Cartesian3.normalize(C.Matrix4.multiplyByPointAsVector(M,enu,new C.Cartesian3()),new C.Cartesian3()),alt:sp.alt};
+}
+function litAt(pos,date,eyeH){
+  if(D&&eyeH==null){const r=dsmLit(pos,date);if(r!==undefined)return r;}
+  const s=sunDirAt(pos,date); if(s.alt<=0) return false;
+  const up=C.Ellipsoid.WGS84.geodeticSurfaceNormal(pos,new C.Cartesian3());
+  const o=C.Cartesian3.add(pos,C.Cartesian3.multiplyByScalar(up,Math.max(0.3,eyeH??(+$("eye").value||0)),new C.Cartesian3()),new C.Cartesian3());
+  C.Cartesian3.add(o,C.Cartesian3.multiplyByScalar(s.dir,0.5,new C.Cartesian3()),o);
+  let hit;try{hit=sc.pickFromRay(new C.Ray(o,s.dir),[marker,shLine],0.1);}catch(e){return null}
+  return !hit;
+}
+function testNow(){
+  S.click.lit=litAt(S.click.pos,curDate());
+  const st=S.click.lit==null?"判定できません":S.click.lit?"日なた":"日かげ";
+  $("pt").innerHTML=`現在の判定：<b>${st}</b>（${D?"標高 "+(S.click.h-(+$("geoid").value||0)).toFixed(1)+" m":"楕円体高 "+S.click.h.toFixed(1)+" m"} 付近、${S.click.lat.toFixed(5)}, ${S.click.lon.toFixed(5)}）`;
+  const u=$("bar").querySelector("u"); if(u) u.style.left=(+$("time").value/1440*100)+"%";
+}
+function dayScan(){
+  const bar=$("bar");bar.hidden=false;$("bart").hidden=false;
+  const step=10, segs=[];let start=null,total=0;
+  for(let m=0;m<=1440;m+=step){
+    const l=m<1440&&litAt(S.click.pos,curDate(m));
+    if(l&&start==null)start=m; if(!l&&start!=null){segs.push([start,m]);total+=m-start;start=null;}
+  }
+  bar.innerHTML=segs.map(s=>`<i style="left:${s[0]/14.4}%;width:${(s[1]-s[0])/14.4}%"></i>`).join("")+`<u style="left:${+$("time").value/14.4}%"></u>`;
+  $("ptmsg").textContent=segs.length?`日なたの時間帯：${segs.map(s=>fmt(s[0])+"–"+fmt(s[1])).join("、")}（合計 約${Math.floor(total/60)}時間${total%60}分、10分刻み）`:"この日は一日中日かげの判定です。";
+}
+
+/* ---------- 影の向きの線（建物クリック時） ---------- */
+function drawShadowLine(sp){
+  if(!S.bld||sp.alt<=0){shLine.show=false;return}
+  const L=Math.min(S.bld.h/Math.tan(Math.max(sp.alt,0.5)*rad),5000), z=(sp.az+180)*rad;
+  const M=C.Transforms.eastNorthUpToFixedFrame(S.bld.base);
+  const end=C.Matrix4.multiplyByPoint(M,new C.Cartesian3(Math.sin(z)*L,Math.cos(z)*L,0),new C.Cartesian3());
+  shLine.polyline.positions=[S.bld.base,end];shLine.show=true;
+}
+
+/* ---------- クリック ---------- */
+function getH(f){
+  if(!f||!f.getPropertyIds)return null;
+  const ids=f.getPropertyIds();
+  for(const k of ids){if(/measuredHeight|計測高さ/i.test(k)){const v=parseFloat(f.getProperty(k));if(isFinite(v)&&v>0)return v;}}
+  for(const k of ids){if(/^(height|高さ)$/i.test(k)){const v=parseFloat(f.getProperty(k));if(isFinite(v)&&v>0)return v;}}
+  return null;
+}
+const boxes=[];
+new C.ScreenSpaceEventHandler(sc.canvas).setInputAction(ev=>{
+  let pos=sc.pickPositionSupported?sc.pickPosition(ev.position):undefined;
+  if(!pos)pos=viewer.camera.pickEllipsoid(ev.position);
+  if(!pos)return;
+  const c=C.Cartographic.fromCartesian(pos);
+  if(S.boxMode){
+    const h=+$("bh").value||10,w=+$("bw").value||10;
+    boxes.push(viewer.entities.add({position:C.Cartesian3.fromRadians(c.longitude,c.latitude,c.height+h/2),box:{dimensions:new C.Cartesian3(w,w,h),material:C.Color.WHITE.withAlpha(.95),shadows:C.ShadowMode.ENABLED,outline:true,outlineColor:C.Color.GRAY}}));
+    S.boxMode=false;$("boxmode").textContent="クリックで配置";return;
+  }
+  const picked=sc.pick(ev.position), h=getH(picked);
+  let bh=null;
+  if(picked&&picked.id&&boxes.includes(picked.id))bh=picked.id.box.dimensions.getValue(viewer.clock.currentTime).z;
+  if(h!=null||bh!=null){
+    const H=h??bh; $("h").value=H.toFixed(1);
+    S.bld={h:H,base:C.Cartesian3.fromRadians(c.longitude,c.latitude,0)};
+    $("ptmsg").textContent=`建物の高さ ${H.toFixed(1)} m を読み取りました。紺色の線が平らな地面での影の長さと向きです。`;
+    updateSun();return;
+  }
+  S.bld=null;
+  S.click={pos,lat:c.latitude/rad,lon:c.longitude/rad,h:c.height,lit:null};
+  marker.position=pos;marker.show=true;
+  $("sunmap").disabled=!D;
+  updateSun();
+  if(D&&D.tiles){$("ptmsg").textContent="周辺の詳細データを読み込み中…";loadNear(S.click.lat,S.click.lon,600).then(()=>{updateSun();dayScan();});}else dayScan();
+},C.ScreenSpaceEventType.LEFT_CLICK);
+$("eye").onchange=()=>{if(S.click){updateSun();dayScan();}};
+
+/* ---------- 検索 ---------- */
+async function search(){
+  const q=$("q").value.trim(); if(!q)return;
+  const m=q.match(/^\s*(-?\d+(?:\.\d+)?)\s*[, ]\s*(-?\d+(?:\.\d+)?)\s*$/);
+  if(m){flyTo(+m[1],+m[2]);$("qmsg").textContent="";return;}
+  $("qmsg").textContent="検索中…";
+  try{
+    const r=await fetch("https://msearch.gsi.go.jp/address-search/AddressSearch?q="+encodeURIComponent(q));
+    const j=await r.json();
+    if(!j.length){$("qmsg").textContent="見つかりませんでした。";return;}
+    const [lon,lat]=j[0].geometry.coordinates; $("qmsg").textContent=j[0].properties.title; flyTo(lat,lon);
+  }catch(e){$("qmsg").innerHTML='<span class="err">検索に失敗しました。緯度,経度 で入力してください。</span>';}
+}
+$("go").onclick=search;$("q").onkeydown=e=>{if(e.key==="Enter")search()};
+
+/* ---------- 時刻操作 ---------- */
+$("time").oninput=updateSun;$("date").onchange=()=>{updateSun();if(S.click)dayScan()};$("tz").onchange=()=>{updateSun();if(S.click)dayScan()};
+$("h").oninput=updateSun;
+$("now").onclick=()=>{const t=new Date(Date.now()+tz()*36e5);$("date").value=t.getUTCFullYear()+"-"+pad(t.getUTCMonth()+1)+"-"+pad(t.getUTCDate());$("time").value=Math.round((t.getUTCHours()*60+t.getUTCMinutes())/5)*5;updateSun();if(S.click)dayScan();};
+$("play").onclick=()=>{
+  if(S.playing){clearInterval(S.playing);S.playing=null;$("play").textContent="▶ 再生";return;}
+  $("play").textContent="■ 停止";
+  S.playing=setInterval(()=>{let v=+$("time").value+5;if(v>1435)v=0;$("time").value=v;updateSun();},120);
+};
+$("boxmode").onclick=()=>{S.boxMode=!S.boxMode;$("boxmode").textContent=S.boxMode?"地図をクリック…":"クリックで配置";};
+$("boxclr").onclick=()=>{boxes.splice(0).forEach(b=>viewer.entities.remove(b));S.bld=null;updateSun();};
+
+/* ---------- DSM（樹木込みの高さ） ---------- */
+const ZONES=[[33,129.5],[33,131],[36,132+1/6],[33,133.5],[36,134+1/3],[36,136],[36,137+1/6],[36,138.5],[36,139+5/6],[40,140+5/6],[44,140.25],[44,142.25],[44,144.25],[26,142],[26,127.5],[26,124],[26,131],[20,136],[26,154]];
+const ROM=["I","II","III","IV","V","VI","VII","VIII","IX","X","XI","XII","XIII","XIV","XV","XVI","XVII","XVIII","XIX"];
+$("zone").innerHTML=ZONES.map((z,i)=>`<option value="${i}">第${ROM[i]}系${i===8?"（東京）":""}</option>`).join("");$("zone").value="8";
+function tmForward(lat0,lon0){ // ガウス・クリューゲル（GRS80、m0=0.9999）。返り値 [東向きE, 北向きN]
+  const a=6378137,F=298.257222101,n=1/(2*F-1),m0=0.9999;
+  const A=a/(1+n)*(1+n*n/4+n**4/64)*m0, al=[n/2-2*n*n/3+5*n**3/16,13*n*n/48-3*n**3/5,61*n**3/240], k=2*Math.sqrt(n)/(1+n);
+  const raw=(la,lo)=>{const p=la*rad,dl=(lo-lon0)*rad;
+    const t=Math.sinh(Math.atanh(Math.sin(p))-k*Math.atanh(k*Math.sin(p)));
+    const xi=Math.atan2(t,Math.cos(dl)),eta=Math.atanh(Math.sin(dl)/Math.sqrt(1+t*t));
+    let N=xi,E=eta;for(let j=1;j<=3;j++){N+=al[j-1]*Math.sin(2*j*xi)*Math.cosh(2*j*eta);E+=al[j-1]*Math.cos(2*j*xi)*Math.sinh(2*j*eta);}
+    return [A*E,A*N];};
+  const N0=raw(lat0,lon0)[1];
+  return (la,lo)=>{const r=raw(la,lo);return [r[0],r[1]-N0]};
+}
+function projFor(epsg,zoneIdx){
+  let z=null;
+  if(epsg>=6669&&epsg<=6687)z=epsg-6669; else if(epsg>=2443&&epsg<=2461)z=epsg-2443;
+  if(epsg===4326||epsg===6668||epsg===4612)return {f:(la,lo)=>[lo,la],name:"緯度経度"};
+  if(epsg===3857)return {f:(la,lo)=>[lo*rad*6378137,Math.log(Math.tan(Math.PI/4+la*rad/2))*6378137],name:"Webメルカトル"};
+  if(z==null)z=zoneIdx;
+  return {f:tmForward(...ZONES[z]),name:"平面直角座標系 第"+ROM[z]+"系",zone:z};
+}
+let D=null; // {layers:[{w,h,data,x0,y0,rx,ry,nod}],f,min,ground,max,geoid}
+function rawAt(E,N){
+  for(const L of D.layers){const c=Math.floor((E-L.x0)/L.rx),r=Math.floor((L.y0-N)/L.ry);
+    if(c>=0&&r>=0&&c<L.w&&r<L.h){const v=L.data[r*L.w+c];if(v!==L.nod&&v>-1000&&isFinite(v))return v;}}
+  return null;
+}
+const dsmAt=(lat,lon)=>{const p=D.f(lat,lon);return rawAt(p[0],p[1])};
+function inv(E,N){ // 平面座標→緯度経度（ニュートン法）
+  let la=S.lat,lo=S.lon;
+  for(let i=0;i<20;i++){const p=D.f(la,lo),px=D.f(la+1e-4,lo),py=D.f(la,lo+1e-4);
+    const a=(px[0]-p[0])/1e-4,b=(py[0]-p[0])/1e-4,c=(px[1]-p[1])/1e-4,d=(py[1]-p[1])/1e-4,det=a*d-b*c,eE=E-p[0],eN=N-p[1];
+    la+=(d*eE-b*eN)/det;lo+=(-c*eE+a*eN)/det;}
+  return [la,lo];
+}
+// 地点(E,N,z0)から太陽方向にDSMをたどる。true=日なた
+function dsmRay(E,N,z0,alt,az,step){
+  if(alt<=0)return false;
+  const ta=Math.tan(alt*rad),dx=Math.sin(az*rad),dy=Math.cos(az*rad),dmax=Math.min(2000,(D.max-z0)/ta);
+  for(let d=step;d<=dmax;d+=step){const v=rawAt(E+dx*d,N+dy*d);if(v!=null&&v>z0+d*ta)return false;}
+  return true;
+}
+function dsmLit(pos,date){
+  const c=C.Cartographic.fromCartesian(pos),la=c.latitude/rad,lo=c.longitude/rad,p=D.f(la,lo),v=rawAt(p[0],p[1]);
+  if(v==null)return undefined;
+  const sp=sunPos(date,la,lo);return dsmRay(p[0],p[1],v+(+$("eye").value||0),sp.alt,sp.az,D.step);
+}
+function makeTerrain(){
+  const ts=new C.GeographicTilingScheme(),G=+$("geoid").value||0,base=D.ground+G,W=65;
+  const ext=D.bbox; // [s,w,n,e] 度
+  return new C.CustomHeightmapTerrainProvider({width:W,height:W,tilingScheme:ts,callback:(x,y,l)=>{
+    const a=new Float32Array(W*W).fill(base); if(l<9)return a;
+    const r=ts.tileXYToRectangle(x,y,l),s=r.south/rad,w=r.west/rad,n=r.north/rad,e=r.east/rad;
+    if(n<ext[0]||s>ext[2]||e<ext[1]||w>ext[3])return a;
+    for(let i=0;i<W;i++){const la=n-(n-s)*i/(W-1);for(let j=0;j<W;j++){const v=dsmAt(la,w+(e-w)*j/(W-1));if(v!=null)a[i*W+j]=v+G;}}
+    return a;}});
+}
+// 同じ場所に dsm/index.json があれば、エリア一覧として表示する
+// 形式: [{"name":"新宿御苑","files":["dsm/shinjuku.tif"]}, ...]
+fetch("dsm/index.json").then(r=>r.ok?r.json():null).then(a=>{
+  if(!Array.isArray(a)||!a.length)return;
+  $("area").innerHTML=a.map((x,i)=>`<option value="${i}">${esc(x.name||("エリア"+(i+1)))}</option>`).join("");
+  $("areabox").hidden=false;
+  if(a.length===1&&store.get("autoarea","1")==="1")setTimeout(()=>$("areaload").click(),300);
+  $("areaload").onclick=async()=>{const x=a[+$("area").value];$("dmsg").textContent="ダウンロード中…";
+    try{const list=x.overview?[x.overview]:(x.files||[]);
+      const fs=await Promise.all(list.map(async u=>{const r=await fetch(u);if(!r.ok)throw new Error(u+" が見つかりません");return new File([await r.blob()],u.split("/").pop())}));
+      await loadDsm(fs,x.tiles?{tiles:x.tiles,name:x.name}:null);}
+    catch(e){$("dmsg").innerHTML='<span class="err">'+esc(e.message)+'</span>';}};
+}).catch(()=>{});
+async function readTif(f){
+  const tif=await GeoTIFF.fromArrayBuffer(await f.arrayBuffer()),im=await tif.getImage(),gk=im.getGeoKeys()||{};
+  const epsg=gk.ProjectedCSTypeGeoKey||gk.GeographicTypeGeoKey||0;
+  const res=im.getResolution(),o=im.getOrigin(),w=im.getWidth(),h=im.getHeight();
+  if(w*h>120e6)throw new Error(f.name+" が大きすぎます（"+w+"×"+h+"）");
+  const data=await im.readRasters({samples:[0],interleave:true});
+  const nod=parseFloat(im.getGDALNoData()??-9999);
+  let mn=Infinity,mx=-Infinity;const hist=[];
+  for(let i=0;i<data.length;i+=7){const v=data[i];if(v!==nod&&v>-1000&&isFinite(v)){if(v<mn)mn=v;if(v>mx)mx=v;if(i%97===0)hist.push(v)}}
+  return {L:{w,h,data:Float32Array.from(data),x0:o[0],y0:o[1],rx:Math.abs(res[0]),ry:Math.abs(res[1]),nod},epsg,mn,mx,hist};
+}
+// タイル分割されたエリア：近くの図郭だけを読み足す
+let nearBusy=null;
+async function loadNear(lat,lon,radius){
+  if(!D||!D.tiles)return;
+  while(nearBusy)await nearBusy;
+  const [E,N]=D.f(lat,lon);
+  const want=D.tiles.filter(t=>!D.loaded.has(t.f)&&Math.max(t.b[0]-E,0,E-t.b[2])**2+Math.max(t.b[1]-N,0,N-t.b[3])**2<radius*radius);
+  if(!want.length)return;
+  nearBusy=(async()=>{
+    $("dmsg").textContent=`詳細データを読み込み中…（${want.length}図郭）`;
+    let n=0;
+    for(const t of want){try{const r=await fetch(t.f);if(!r.ok)return;const x=await readTif(new File([await r.blob()],t.f));
+      D.loaded.add(t.f);t.L=x.L;D.layers.splice(D.layers.length-1,0,x.L);D.max=Math.max(D.max,x.mx);n++;}catch(e){}}
+    while(D.layers.length>61){const L=D.layers.shift();for(const t of D.tiles)if(t.L===L)D.loaded.delete(t.f);}
+    D.step=Math.min(...D.layers.map(l=>Math.min(l.rx,l.ry)));
+    $("dmsg").textContent=`${D.areaName}：詳細データ ${D.loaded.size}図郭（0.5m）を表示中`;
+    if(n)applyDsm();
+  })();
+  try{await nearBusy}finally{nearBusy=null}
+}
+async function loadDsm(files,opt){
+  if(!files.length)return;
+  $("dmsg").textContent="読み込み中…";
+  try{
+    const layers=[];let proj=null,mn=Infinity,mx=-Infinity;const hist=[];
+    for(const f of files){
+      const x=await readTif(f);if(!proj)proj=projFor(x.epsg,+$("zone").value);
+      layers.push(x.L);mn=Math.min(mn,x.mn);mx=Math.max(mx,x.mx);hist.push(...x.hist);
+      $("dmsg").textContent=f.name+" を読み込みました…";
+    }
+    hist.sort((a,b)=>a-b);
+    D={layers,f:proj.f,min:mn,max:mx,ground:hist[Math.floor(hist.length*0.05)]??mn,step:Math.min(...layers.map(l=>Math.min(l.rx,l.ry))),name:proj.name};
+    // 範囲（緯度経度）
+    let bb=[90,180,-90,-180];
+    for(const L of layers)for(const [E,N] of [[L.x0,L.y0],[L.x0+L.w*L.rx,L.y0],[L.x0,L.y0-L.h*L.ry],[L.x0+L.w*L.rx,L.y0-L.h*L.ry]]){const [la,lo]=proj.name==="緯度経度"?[N,E]:inv(E,N);bb=[Math.min(bb[0],la),Math.min(bb[1],lo),Math.max(bb[2],la),Math.max(bb[3],lo)];}
+    D.bbox=bb;
+    const cLa=(bb[0]+bb[2])/2,cLo=(bb[1]+bb[3])/2;
+    try{const r=await fetch(`https://vldb.gsi.go.jp/sokuchi/surveycalc/geoid/calcgh/cgi/geoidcalc.pl?outputType=json&latitude=${cLa}&longitude=${cLo}`);const j=await r.json();const g=parseFloat(j.OutputData&&j.OutputData.geoidHeight);if(isFinite(g))$("geoid").value=g.toFixed(2);}catch(e){}
+    applyDsm();
+    if(S.tileset)S.tileset.show=false;
+    $("dsmoff").disabled=false;$("sunmap").disabled=!S.click;$("sunmap").title="";
+    $("dmsg").textContent=`${files.length}ファイル、${proj.name}、${D.step}m間隔、高さ ${mn.toFixed(1)}〜${mx.toFixed(1)} m を読み込みました。`;
+    if(opt&&opt.tiles){D.tiles=opt.tiles;D.loaded=new Set();D.areaName=opt.name;$("dmsg").textContent=`${opt.name}の概観（4m）を読み込みました。地図を拡大するかクリックすると、その周りの詳細（0.5m）を読みます。`;}
+    const inA=S.lat>bb[0]&&S.lat<bb[2]&&S.lon>bb[1]&&S.lon<bb[3];
+    if(inA){updateSun();if(D.tiles)loadNear(S.lat,S.lon,350);}else flyTo(cLa,cLo);
+  }catch(e){D=null;$("dmsg").innerHTML='<span class="err">読み込めませんでした：'+esc(e.message||e)+'</span>';}
+}
+function applyDsm(){
+  viewer.terrainProvider=makeTerrain();sc.requestRender();
+  viewer.terrainShadows=C.ShadowMode.ENABLED;
+}
+$("dsmf").onchange=e=>loadDsm([...e.target.files]);
+viewer.camera.moveEnd.addEventListener(()=>{
+  if(!D||!D.tiles)return;
+  const c=viewer.camera.positionCartographic;if(c.height>4000)return;
+  const p=sc.pickPositionSupported?sc.globe.pick(viewer.camera.getPickRay(new C.Cartesian2(sc.canvas.clientWidth/2,sc.canvas.clientHeight/2)),sc):null;
+  if(!p)return;const g=C.Cartographic.fromCartesian(p);loadNear(g.latitude/rad,g.longitude/rad,300);
+});
+$("geoid").onchange=()=>{if(D)applyDsm()};
+$("dsmoff").onclick=()=>{D=null;$("sunmap").disabled=true;viewer.terrainProvider=S.baseTerrain||new C.EllipsoidTerrainProvider();viewer.terrainShadows=C.ShadowMode.RECEIVE_ONLY;if(S.tileset)S.tileset.show=true;$("dsmoff").disabled=true;$("dmsg").textContent="DSMを外しました。";clearSunmap();};
+
+/* ---------- 周辺の日照時間マップ ---------- */
+let mapEnt=null;
+function clearSunmap(){if(mapEnt){viewer.entities.remove(mapEnt);mapEnt=null;}$("leg").hidden=true;}
+async function sunMap(){
+  if(!S.click||!D)return;
+  clearSunmap();
+  const R=150,cs=Math.max(2,D.step*4),N=Math.round(2*R/cs),la0=S.click.lat,lo0=S.click.lon;
+  const mLa=1/111320,mLo=1/(111320*Math.cos(la0*rad)),stepMin=15,eye=0.3;
+  const cells=[];for(let i=0;i<N;i++)for(let j=0;j<N;j++){const la=la0+(R-(i+.5)*cs)*mLa,lo=lo0+(-R+(j+.5)*cs)*mLo;
+    const p=D.f(la,lo),v=rawAt(p[0],p[1]);cells.push(v==null?null:[p[0],p[1],v+eye]);}
+  const hrs=new Float32Array(N*N),t0=performance.now();
+  $("sunmap").disabled=true;viewer.useDefaultRenderLoop=false;
+  try{
+  for(let m=0;m<1440;m+=stepMin){
+    const sp=sunPos(curDate(m+stepMin/2),la0,lo0);if(sp.alt<=0)continue;
+    $("leg").hidden=false;$("leg").textContent=`計算中… ${fmt(m)}`;await new Promise(r=>setTimeout(r,0));
+    for(let k=0;k<cells.length;k++){const c=cells[k];if(!c)continue;
+      if(dsmRay(c[0],c[1],c[2],sp.alt,sp.az,Math.max(1,D.step)))hrs[k]+=stepMin/60;}
+  }
+  }finally{viewer.useDefaultRenderLoop=true;$("sunmap").disabled=false;}
+  console.log("sunmap ms",Math.round(performance.now()-t0));
+  let mx=0;for(const v of hrs)mx=Math.max(mx,v);
+  const cv=document.createElement("canvas");cv.width=cv.height=N;const cx=cv.getContext("2d"),img=cx.createImageData(N,N);
+  const ramp=t=>[Math.round(30+225*t),Math.round(40+150*t),Math.round(110-90*t)];
+  for(let k=0;k<N*N;k++){const t=mx?hrs[k]/mx:0,[r,g,b]=ramp(t);img.data.set([r,g,b,cells[k]?170:0],k*4);}
+  cx.putImageData(img,0,0);
+  mapEnt=viewer.entities.add({rectangle:{coordinates:C.Rectangle.fromDegrees(lo0-R*mLo,la0-R*mLa,lo0+R*mLo,la0+R*mLa),material:new C.ImageMaterialProperty({image:cv,transparent:true}),classificationType:C.ClassificationType.BOTH}});
+  $("leg").innerHTML=`周辺300m四方の日照時間（${stepMin}分刻み、地表＋0.3m）：<span style="color:#1e286e">■</span> 0時間 〜 <span style="color:#ffbe14">■</span> ${mx.toFixed(1)}時間。<a href="#" id="mapclr">消す</a>`;
+  $("mapclr").onclick=e=>{e.preventDefault();clearSunmap()};
+}
+$("sunmap").onclick=sunMap;
+
+/* ---------- 建物データ ---------- */
+function smsg(t,err){$("smsg").innerHTML=err?`<span class="err">${esc(t)}</span>`:esc(t);}
+$("src").value=store.get("src","j3d");$("tid").value=store.get("tid","");
+if(ionTok)setTimeout(()=>baseTerrain().catch(e=>smsg("地形を読み込めませんでした: "+(e.message||e),1)),0);
+const showSrc=()=>{$("src-plateau").hidden=$("src").value!=="plateau";$("src-j3d").hidden=$("src").value!=="j3d";$("src-google").hidden=$("src").value!=="google";store.set("src",$("src").value)};
+$("src").onchange=showSrc;showSrc();
+
+let catalog=null;
+function collectBldg(o,out){
+  if(Array.isArray(o)){o.forEach(x=>collectBldg(x,out));return out}
+  if(o&&typeof o==="object"){
+    const u=o.url||o.URL;
+    const t=String(o.type||"")+" "+String(o.type_en||o.typeEn||"")+" "+String(o.name||"");
+    if(typeof u==="string"&&/tileset\.json/i.test(u)&&/建築物|bldg/i.test(t))out.push(o);
+    for(const k in o)if(o[k]&&typeof o[k]==="object")collectBldg(o[k],out);
+  }
+  return out;
+}
+async function findPlateau(){
+  smsg("PLATEAUのデータカタログを取得中…");
+  try{
+    if(!catalog){const r=await fetch("https://api.plateau.reearth.io/datacatalog/plateau-datasets");catalog=collectBldg(await r.json(),[]);}
+    let code=null,addr="";
+    try{const r=await fetch(`https://mreversegeo.gsi.go.jp/reverse-geocoder/LonLatToAddress?lat=${S.lat}&lon=${S.lon}`);const j=await r.json();code=j.results&&j.results.muniCd;}catch(e){}
+    const c5=code?String(code).padStart(5,"0"):null;
+    const score=d=>{const cc=String(d.city_code||d.cityCode||""),wc=String(d.ward_code||d.wardCode||"");return c5&&(wc===c5||cc===c5)?2:c5&&(cc.slice(0,2)===c5.slice(0,2))?1:0};
+    const list=catalog.map(d=>({d,s:score(d)})).filter(x=>x.s>0||!c5).sort((a,b)=>b.s-a.s||(+(b.d.year||0))-(+(a.d.year||0))||(+(b.d.lod||0))-(+(a.d.lod||0)));
+    const items=(list.length?list:catalog.map(d=>({d,s:0}))).slice(0,300);
+    $("plist").innerHTML=items.map((x,i)=>`<option value="${i}">${esc([x.d.pref,x.d.city,x.d.ward,x.d.name,x.d.year,x.d.lod?"LOD"+x.d.lod:"",x.d.texture===false||x.d.no_texture?"テクスチャなし":""].filter(Boolean).join(" "))}</option>`).join("");
+    $("plist")._items=items.map(x=>x.d);
+    smsg(items.length?(list[0]&&list[0].s===2?"この市区町村のデータが見つかりました。「読み込む」を押してください。":"同じ市区町村のデータが無いため、近いものを並べています。"):"建築物データが見つかりませんでした。",!items.length);
+  }catch(e){smsg("カタログを取得できませんでした（"+e.message+"）。URLを直接入れてください。",1);}
+}
+$("pfind").onclick=findPlateau;
+
+async function autoOffset(){
+  smsg("標高とジオイド高を取得中…");
+  let H=null,N=null;
+  try{const r=await fetch(`https://cyberjapandata2.gsi.go.jp/general/dem/scripts/getelevation.php?lon=${S.lon}&lat=${S.lat}&outtype=JSON`);const j=await r.json();H=parseFloat(j.elevation);}catch(e){}
+  try{const r=await fetch(`https://vldb.gsi.go.jp/sokuchi/surveycalc/geoid/calcgh/cgi/geoidcalc.pl?outputType=json&latitude=${S.lat}&longitude=${S.lon}`);const j=await r.json();N=parseFloat(j.OutputData&&j.OutputData.geoidHeight);}catch(e){}
+  const ok=isFinite(H),okN=isFinite(N);
+  const v=(ok?H:0)+(okN?N:36.5);
+  $("off").value=v.toFixed(1);
+  smsg(`補正 ${v.toFixed(1)} m（標高 ${ok?H.toFixed(1):"取得失敗→0"} m＋ジオイド高 ${okN?N.toFixed(1):"取得失敗→36.5"} m）`,!(ok&&okN));
+  applyOffset();
+}
+function applyOffset(){
+  const ts=S.tileset; if(!ts||!S.useOffset)return;
+  const off=+$("off").value||0;
+  const n=C.Ellipsoid.WGS84.geodeticSurfaceNormal(C.Cartesian3.fromDegrees(S.lon,S.lat),new C.Cartesian3());
+  ts.modelMatrix=C.Matrix4.fromTranslation(C.Cartesian3.multiplyByScalar(n,-off,new C.Cartesian3()));
+}
+$("offauto").onclick=autoOffset;$("off").onchange=applyOffset;
+
+async function load3d(){
+  const src=$("src").value, ion=$("ion").value.trim(), gk=$("gkey").value.trim();
+  store.set("ion",ion);store.set("gkey",gk);
+  store.set("tid",$("tid").value.trim());
+  if(ion){C.Ion.defaultAccessToken=ion;if(src!=="google"){try{smsg("地形を読み込み中…");await baseTerrain();}catch(e){smsg("地形を読み込めませんでした（トークンかアセットIDを確認してください）: "+(e.message||e),1);return;}}}
+  if(S.tileset){sc.primitives.remove(S.tileset);S.tileset=null;}
+  sc.globe.show=true;S.useOffset=false;
+  try{
+    let ts;
+    if(src==="j3d"){
+      if(!ion){smsg("Japan 3D Buildings には Cesium ion トークンが必要です。",1);return;}
+      smsg("Japan 3D Buildings を読み込み中…");
+      ts=await C.Cesium3DTileset.fromIonAssetId(2602291,{maximumScreenSpaceError:8});
+    }else if(src==="plateau"){
+      const items=$("plist")._items||[], url=$("purl").value.trim()||(items[+$("plist").value]||{}).url;
+      if(!url){smsg("先に「この場所のデータを探す」を押すか、URLを入れてください。",1);return;}
+      smsg("PLATEAUを読み込み中…");
+      ts=await C.Cesium3DTileset.fromUrl(url,{maximumScreenSpaceError:8});
+      S.useOffset=!ion;
+    }else if(src==="google"){
+      if(!gk){smsg("Google Maps APIキーを入れてください。",1);return;}
+      smsg("Google 3Dタイルを読み込み中…");
+      ts=await C.Cesium3DTileset.fromUrl("https://tile.googleapis.com/v1/3dtiles/root.json?key="+encodeURIComponent(gk),{maximumScreenSpaceError:8});
+      sc.globe.show=false;
+    }else if(src==="osm"){
+      if(!ion){smsg("OSM BuildingsにはCesium ionトークンが必要です。",1);return;}
+      ts=await C.createOsmBuildingsAsync();
+    }else{smsg("建物データなし。簡易ボックスで試せます。");return;}
+    ts.shadows=C.ShadowMode.ENABLED;
+    sc.primitives.add(ts);S.tileset=ts;if(D&&src!=="google")ts.show=false;
+    if(S.useOffset){if($("off").value==="")await autoOffset();else applyOffset();}
+    smsg("読み込みました。"+(src==="google"?"Googleのロゴと著作権表示は地図右下に表示されます。":""));
+    if(S.click)setTimeout(()=>{updateSun();dayScan()},2500);
+  }catch(e){smsg("読み込みに失敗しました: "+(e.message||e),1);}
+}
+$("load3d").onclick=load3d;
+
+updateSun();
+window.__sim={viewer,S,sunPos,litAt,updateSun,dayScan,loadNear,get D(){return D}};
+}
+</script>
+</body>
+</html>
