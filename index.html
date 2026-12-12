@@ -213,6 +213,7 @@ async function baseTerrain(){
 
 function flyTo(lat,lon){
   S.lat=lat;S.lon=lon;store.set("lat",lat);store.set("lon",lon);
+  if(S.areas){const i=areaIndexAt(lat,lon);if(i>=0&&i!==S.areaIdx){$("area").value=String(i);$("areaload").click();}}
   viewer.camera.flyTo({destination:C.Cartesian3.fromDegrees(lon,lat-0.0075,900),orientation:{heading:0,pitch:-35*rad}});
   updateSun();
 }
@@ -286,7 +287,7 @@ function litAt(pos,date,eyeH){
 function testNow(){
   S.click.lit=litAt(S.click.pos,curDate());
   const st=S.click.lit==null?"判定できません":S.click.lit?"日なた":"日かげ";
-  $("pt").innerHTML=`現在の判定：<b>${st}</b>（${D?"標高 "+(S.click.h-(+$("geoid").value||0)).toFixed(1)+" m":"楕円体高 "+S.click.h.toFixed(1)+" m"} 付近、${S.click.lat.toFixed(5)}, ${S.click.lon.toFixed(5)}）`;
+  $("pt").innerHTML=`現在の判定：<b>${st}</b>（${D&&dsmAt(S.click.lat,S.click.lon)!=null?"標高 "+dsmAt(S.click.lat,S.click.lon).toFixed(1)+" m":"楕円体高 "+S.click.h.toFixed(1)+" m"} 付近、${S.click.lat.toFixed(5)}, ${S.click.lon.toFixed(5)}）`;
   const u=$("bar").querySelector("u"); if(u) u.style.left=(+$("time").value/1440*100)+"%";
 }
 function dayScan(){
@@ -478,12 +479,19 @@ function makeTerrain(){
 }
 // 同じ場所に dsm/index.json があれば、エリア一覧として表示する
 // 形式: [{"name":"新宿御苑","files":["dsm/shinjuku.tif"]}, ...]
+// 公開エリアの範囲（平面直角座標）に入っているエリアの番号。なければ -1
+function areaIndexAt(lat,lon){
+  if(!S.areas)return -1;
+  const f=tmForward(...ZONES[8]),p=f(lat,lon);
+  return S.areas.findIndex(x=>x.extent&&p[0]>=x.extent[0]&&p[0]<=x.extent[2]&&p[1]>=x.extent[1]&&p[1]<=x.extent[3]);
+}
 fetch("dsm/index.json").then(r=>r.ok?r.json():null).then(a=>{
   if(!Array.isArray(a)||!a.length)return;
   $("area").innerHTML=a.map((x,i)=>`<option value="${i}">${esc(x.name||("エリア"+(i+1)))}</option>`).join("");
-  $("areabox").hidden=false;
-  if(a.length===1&&store.get("autoarea","1")==="1")setTimeout(()=>$("areaload").click(),300);
-  $("areaload").onclick=async()=>{const x=a[+$("area").value];$("dmsg").textContent="ダウンロード中…";
+  $("areabox").hidden=false;S.areas=a;
+  const i0=areaIndexAt(S.lat,S.lon);$("area").value=String(i0<0?0:i0);
+  if(store.get("autoarea","1")==="1")setTimeout(()=>$("areaload").click(),300);
+  $("areaload").onclick=async()=>{const x=a[+$("area").value];S.areaIdx=+$("area").value;$("dmsg").textContent="ダウンロード中…";
     try{const list=x.overview?[x.overview]:(x.files||[]);
       const fs=await Promise.all(list.map(async u=>{const r=await fetch(u);if(!r.ok)throw new Error(u+" が見つかりません");return new File([await r.blob()],u.split("/").pop())}));
       await loadDsm(fs,x.tiles?{tiles:x.tiles,name:x.name}:null);}

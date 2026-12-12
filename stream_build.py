@@ -46,4 +46,4 @@ if __name__ == "__main__":
         for i, (m, b, e) in enumerate(p.imap_unordered(work, items)):
             if e: print("失敗", m, e, flush=True)
             if i % 50 == 0: print(i, "件", flush=True)
-    finalize("千代田・中央・港・新宿")
+    print("DL done")
