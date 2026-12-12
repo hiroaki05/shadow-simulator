@@ -495,7 +495,7 @@ async function loadDsm(files,opt){
     if(S.tileset)S.tileset.show=false;
     $("dsmoff").disabled=false;$("sunmap").disabled=!S.click;$("sunmap").title="";
     $("dmsg").textContent=`${files.length}ファイル、${proj.name}、${D.step}m間隔、高さ ${mn.toFixed(1)}〜${mx.toFixed(1)} m を読み込みました。`;
-    if(opt&&opt.tiles){D.tiles=opt.tiles;D.loaded=new Set();D.areaName=opt.name;$("dmsg").textContent=`${opt.name}の概観（4m）を読み込みました。地図を拡大するかクリックすると、その周りの詳細（0.5m）を読みます。`;}
+    if(opt&&opt.tiles){D.tiles=opt.tiles;D.loaded=new Set();D.areaName=opt.name;$("dmsg").textContent=`${opt.name}の概観を読み込みました。地図を拡大するかクリックすると、その周りの詳細（0.5m）を読みます。`;}
     const inA=S.lat>bb[0]&&S.lat<bb[2]&&S.lon>bb[1]&&S.lon<bb[3];
     if(inA){updateSun();if(D.tiles)loadNear(S.lat,S.lon,350);}else flyTo(cLa,cLo);
   }catch(e){D=null;$("dmsg").innerHTML='<span class="err">読み込めませんでした：'+esc(e.message||e)+'</span>';}
