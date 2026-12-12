@@ -143,8 +143,11 @@ details summary{cursor:pointer;font-size:13px;color:var(--mute)}
 
 <section>
 <h2>簡易ボックスを置く</h2>
-<div class="row"><div><label for="bh">高さ（m）</label><input type="number" id="bh" value="20"></div><div><label for="bw">幅（m）</label><input type="number" id="bw" value="20"></div></div>
-<div class="row" style="margin-top:6px"><button class="g" id="boxmode">クリックで配置</button><button class="g" id="boxclr">全部消す</button></div>
+<div class="row"><div><label for="bh">高さ（m）</label><input type="number" id="bh" value="20" min="1"></div><div><label for="bw">幅（m）</label><input type="number" id="bw" value="20" min="1"></div><div><label for="bd">奥行き（m）</label><input type="number" id="bd" value="20" min="1"></div></div>
+<label for="brot">向き <b id="brotv">0°</b></label>
+<input type="range" id="brot" min="0" max="179" step="1" value="0" style="width:100%;accent-color:var(--acc)">
+<div class="row" style="margin-top:6px;flex-wrap:wrap"><button class="g" id="boxmode">クリックで配置</button><button class="g" id="boxmove" disabled>移動</button><button class="g" id="boxdel" disabled>削除</button><button class="g" id="boxclr">全部消す</button></div>
+<p class="note" id="bsel">箱をタップすると選択でき、上の値を変えるとその箱に反映されます。</p>
 <p class="note">データのない場所や、計画中の建物を仮に置いて影を確かめるのに使います。</p>
 </section>
 
@@ -320,14 +323,18 @@ new C.ScreenSpaceEventHandler(sc.canvas).setInputAction(ev=>{
   if(!pos)pos=viewer.camera.pickEllipsoid(ev.position);
   if(!pos)return;
   const c=C.Cartographic.fromCartesian(pos);
+  if(S.boxMode==="move"&&S.selBox){const b=S.selBox;b.lat=c.latitude/rad;b.lon=c.longitude/rad;b.base=c.height;b._p=null;boxUpdate(b);
+    S.boxMode=false;$("boxmove").textContent="移動";boxesChanged();return;}
   if(S.boxMode){
-    const h=+$("bh").value||10,w=+$("bw").value||10;
-    boxes.push(viewer.entities.add({position:C.Cartesian3.fromRadians(c.longitude,c.latitude,c.height+h/2),box:{dimensions:new C.Cartesian3(w,w,h),material:C.Color.WHITE.withAlpha(.95),shadows:C.ShadowMode.ENABLED,outline:true,outlineColor:C.Color.GRAY}}));
-    S.boxMode=false;$("boxmode").textContent="クリックで配置";return;
+    const b={lat:c.latitude/rad,lon:c.longitude/rad,base:c.height,h:+$("bh").value||10,w:+$("bw").value||10,d:+$("bd").value||10,hd:+$("brot").value||0};
+    b.ent=viewer.entities.add({box:{material:C.Color.WHITE.withAlpha(.95),shadows:C.ShadowMode.ENABLED,outline:true,outlineColor:C.Color.GRAY}});
+    boxes.push(b);boxUpdate(b);selectBox(b);
+    S.boxMode=false;$("boxmode").textContent="クリックで配置";boxesChanged();return;
   }
   const picked=sc.pick(ev.position), h=getH(picked);
   let bh=null;
-  if(picked&&picked.id&&boxes.includes(picked.id))bh=picked.id.box.dimensions.getValue(viewer.clock.currentTime).z;
+  const pb=picked&&picked.id&&boxes.find(b=>b.ent===picked.id);
+  if(pb){selectBox(pb);bh=pb.h;}
   if(h!=null||bh!=null){
     const H=h??bh; $("h").value=H.toFixed(1);
     S.bld={h:H,base:C.Cartesian3.fromRadians(c.longitude,c.latitude,0)};
@@ -368,7 +375,43 @@ $("play").onclick=()=>{
   S.playing=setInterval(()=>{let v=+$("time").value+5;if(v>1435)v=0;$("time").value=v;updateSun();},120);
 };
 $("boxmode").onclick=()=>{S.boxMode=!S.boxMode;$("boxmode").textContent=S.boxMode?"地図をクリック…":"クリックで配置";};
-$("boxclr").onclick=()=>{boxes.splice(0).forEach(b=>viewer.entities.remove(b));S.bld=null;updateSun();};
+$("boxclr").onclick=()=>{boxes.splice(0).forEach(b=>viewer.entities.remove(b.ent));S.bld=null;selectBox(null);boxesChanged();};
+function boxUpdate(b){
+  const pos=C.Cartesian3.fromDegrees(b.lon,b.lat,b.base+b.h/2);
+  b.ent.position=pos;
+  b.ent.orientation=C.Transforms.headingPitchRollQuaternion(pos,new C.HeadingPitchRoll(b.hd*rad,0,0));
+  b.ent.box.dimensions=new C.Cartesian3(b.w,b.d,b.h);
+  sc.requestRender();
+}
+function selectBox(b){
+  for(const x of boxes)x.ent.box.material=x===b?C.Color.fromCssColorString("#ffd9c7").withAlpha(.95):C.Color.WHITE.withAlpha(.95);
+  S.selBox=b;$("boxmove").disabled=$("boxdel").disabled=!b;
+  if(b){$("bh").value=b.h;$("bw").value=b.w;$("bd").value=b.d;$("brot").value=b.hd;$("brotv").textContent=b.hd+"°";
+    $("bsel").textContent=`選択中の箱：高さ${b.h}m・${b.w}×${b.d}m・向き${b.hd}°（値を変えると反映されます）`;}
+  else $("bsel").textContent="箱をタップすると選択でき、上の値を変えるとその箱に反映されます。";
+  sc.requestRender();
+}
+let boxTimer=null;
+function boxesChanged(){ // 日照の再計算（スライダー操作中は少し待つ）
+  clearTimeout(boxTimer);
+  boxTimer=setTimeout(()=>{updateSun();if(S.click)dayScan();},250);
+}
+const boxInput=()=>{const b=S.selBox;$("brotv").textContent=$("brot").value+"°";if(!b)return;
+  b.h=Math.max(1,+$("bh").value||1);b.w=Math.max(1,+$("bw").value||1);b.d=Math.max(1,+$("bd").value||1);b.hd=+$("brot").value||0;
+  boxUpdate(b);selectBox(b);boxesChanged();};
+["bh","bw","bd","brot"].forEach(id=>$(id).addEventListener("input",boxInput));
+$("boxdel").onclick=()=>{const b=S.selBox;if(!b)return;viewer.entities.remove(b.ent);boxes.splice(boxes.indexOf(b),1);selectBox(null);boxesChanged();};
+$("boxmove").onclick=()=>{S.boxMode=S.boxMode==="move"?false:"move";$("boxmove").textContent=S.boxMode?"移動先をタップ…":"移動";};
+// DSM計算用：箱の上面の高さ（標高）。箱の外は null
+function boxAt(E,N){
+  let top=null;
+  for(const b of boxes){
+    if(!b._p||b._pD!==D){b._p=D.f(b.lat,b.lon);b._pD=D;}
+    const dx=E-b._p[0],dy=N-b._p[1],h=b.hd*rad,u=dx*Math.cos(h)-dy*Math.sin(h),v=dx*Math.sin(h)+dy*Math.cos(h);
+    if(Math.abs(u)<=b.w/2&&Math.abs(v)<=b.d/2){const t=b.base-(+$("geoid").value||0)+b.h;if(top==null||t>top)top=t;}
+  }
+  return top;
+}
 
 /* ---------- DSM（樹木込みの高さ） ---------- */
 const ZONES=[[33,129.5],[33,131],[36,132+1/6],[33,133.5],[36,134+1/3],[36,136],[36,137+1/6],[36,138.5],[36,139+5/6],[40,140+5/6],[44,140.25],[44,142.25],[44,144.25],[26,142],[26,127.5],[26,124],[26,131],[20,136],[26,154]];
@@ -410,8 +453,12 @@ function inv(E,N){ // 平面座標→緯度経度（ニュートン法）
 // 地点(E,N,z0)から太陽方向にDSMをたどる。true=日なた
 function dsmRay(E,N,z0,alt,az,step){
   if(alt<=0)return false;
-  const ta=Math.tan(alt*rad),dx=Math.sin(az*rad),dy=Math.cos(az*rad),dmax=Math.min(2000,(D.max-z0)/ta);
-  for(let d=step;d<=dmax;d+=step){const v=rawAt(E+dx*d,N+dy*d);if(v!=null&&v>z0+d*ta)return false;}
+  const ta=Math.tan(alt*rad),dx=Math.sin(az*rad),dy=Math.cos(az*rad);
+  let top=D.max;if(boxes.length)for(const b of boxes)top=Math.max(top,b.base-(+$("geoid").value||0)+b.h);
+  const dmax=Math.min(2000,(top-z0)/ta),hasB=boxes.length>0;
+  for(let d=step;d<=dmax;d+=step){const x=E+dx*d,y=N+dy*d;let v=rawAt(x,y);
+    if(hasB){const bv=boxAt(x,y);if(bv!=null&&(v==null||bv>v))v=bv;}
+    if(v!=null&&v>z0+d*ta)return false;}
   return true;
 }
 function dsmLit(pos,date){
